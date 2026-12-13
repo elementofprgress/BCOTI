@@ -21,6 +21,8 @@
 #define SSID "BCOTI"
 #define PASSWORD "wifipass1234"
 #define PRESET_COUNT 5
+#define DEFAULT_ZOOM 11
+#define NVS_KEY_CAM_WIDTH "cam_width"
 
 #define UART_TX GPIO_NUM_1
 #define UART_RX GPIO_NUM_2
@@ -31,12 +33,27 @@ volatile int64_t button_debouce;
 
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
+extern const uint8_t debug_html_start[] asm("_binary_debug_html_start");
+extern const uint8_t debug_html_end[]   asm("_binary_debug_html_end");
 
 static esp_netif_t *sta_netif = NULL;
 
 nvs_handle_t flash_handle;
 
 int8_t brightness_button_count = 0;
+
+Mini2_t cam = {
+    .uart_port = UART_NUM_1, // C3 only has num0 and num1, and num0 is used for debug / USB_CDC
+    .uart_tx = UART_TX,
+    .uart_rx = UART_RX,
+#if CONFIG_BCOTI_CAMERA_MINI2_640
+    .variant = Mini2_640,
+#elif CONFIG_BCOTI_CAMERA_MINI2_384
+    .variant = Mini2_384,
+#else
+    .variant = Mini2_256,
+#endif
+};
 
 typedef struct stored_values_t{
     uint8_t active_preset;
@@ -72,7 +89,7 @@ value_preset_t default_presets[] = {
         .preset_en = true,
         .pseudo_color = WHOT,
         .scene_mode = Outline,
-        .contrast = 100,
+        .contrast = 90,
         .edge_enhancment_gear = 1,
         .detail_enhancement_gear = 50,
         .burn_protection_en = true,
@@ -96,23 +113,24 @@ value_preset_t base_preset = {
 stored_values_t stored = {
     .active_preset = 0,
     .alignment = {
-        .zoom = 10,
-        .zoom_x = 128,
-        .zoom_y = 96,
+        .zoom = DEFAULT_ZOOM,
+        .zoom_x = 0, // Set to the sensor centre at boot, see reset_alignment()
+        .zoom_y = 0,
         .av_format = PAL,
-        .flip_mode = X_Flip,
-        .fps = Hz50,
+        .flip_mode = No_Flip,
+        .fps = Hz50, // Set to the variant's high fps at boot, see reset_alignment()
         .refresh_flip_mode = false,
     },
     .first_boot = true
 };
 
-Mini2_t cam = {
-    .uart_port = UART_NUM_1, // C3 only has num0 and num1, and num0 is used for debug / USB_CDC
-    .uart_tx = UART_TX,
-    .uart_rx = UART_RX,
-    .variant = Mini2_256
-};
+// Puts the alignment back to the centred defaults for the fitted camera variant.
+static void reset_alignment(alignment_preset_t* alignment) {
+    alignment->zoom = DEFAULT_ZOOM;
+    alignment->zoom_x = cam.variant.sensor_width / 2;
+    alignment->zoom_y = cam.variant.sensor_height / 2;
+    alignment->fps = cam.variant.high_fps;
+}
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     if (event_id == WIFI_EVENT_AP_STACONNECTED) {
@@ -245,6 +263,7 @@ static esp_err_t post_handler(httpd_req_t *req) {
     }
     ret = json_obj_get_int(&jctx, "flip_mode", &value);
     if (ret == OS_SUCCESS) {
+        Mini2_set_centre_zoom(&cam, 10);
         Mini2_set_flip_mode(&cam, (enum FlipMode)value);
         stored.alignment.flip_mode = (enum FlipMode)value;
     }
@@ -290,8 +309,16 @@ static esp_err_t post_handler(httpd_req_t *req) {
 
     ret = json_obj_get_bool(&jctx, "resend", &bool_val);
     if (ret == OS_SUCCESS && bool_val) {
-        Mini2_set_digital_video_format(&cam, true, UsbProgressive, Hz50);
+        Mini2_restore_factory_parameters(&cam);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        Mini2_set_digital_video_format(&cam, true, UsbProgressive, cam.variant.high_fps);
+        vTaskDelay(pdMS_TO_TICKS(3000));
         Mini2_set_analog_video_format(&cam, PAL);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        Mini2_set_detector_fps(&cam, cam.variant.high_fps);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        Mini2_save_video(&cam);
+        vTaskDelay(pdMS_TO_TICKS(3000));
     }
 
     ret = json_obj_get_bool(&jctx, "breathing", &bool_val);
@@ -317,6 +344,8 @@ static esp_err_t post_handler(httpd_req_t *req) {
     if (ret == OS_SUCCESS) {
         int x, y, zoom;
         if (json_obj_get_int(&jctx, "x", &x) == OS_SUCCESS && json_obj_get_int(&jctx, "y", &y) == OS_SUCCESS && json_obj_get_int(&jctx, "zoom", &zoom) == OS_SUCCESS) {
+            Mini2_set_flip_mode(&cam, No_Flip);
+            stored.alignment.flip_mode = No_Flip;
             Mini2_set_point_zoom(&cam, (uint16_t)x, (uint16_t)y, (uint8_t)zoom);
             stored.alignment.zoom = zoom;
             stored.alignment.zoom_x = x;
@@ -334,7 +363,7 @@ static esp_err_t post_handler(httpd_req_t *req) {
             ESP_LOGE(TAG, "Active profile number would be out-of-bounds!");
         }   
     }
-
+    
     ret = json_obj_get_bool(&jctx, "NUC", &bool_val);
     if (ret == OS_SUCCESS && bool_val) {
         Mini2_NUC(&cam);
@@ -437,6 +466,20 @@ static const httpd_uri_t echo = {
     .user_ctx  = NULL
 };
 
+esp_err_t debug_get_handler(httpd_req_t *req) {
+    const uint32_t html_size = debug_html_end - debug_html_start;
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_send(req, (const char *)debug_html_start, html_size);
+    return ESP_OK;
+}
+
+httpd_uri_t debug_uri = {
+    .uri      = "/debug",
+    .method   = HTTP_GET,
+    .handler  = debug_get_handler,
+    .user_ctx = NULL
+};
+
 esp_err_t index_get_handler(httpd_req_t *req) {
     const uint32_t html_size = index_html_end - index_html_start;
     httpd_resp_set_type(req, "text/html");
@@ -463,8 +506,40 @@ void app_main(void) {
     };
     gpio_config(&io_conf);
 
+    for (int i=0; i<PRESET_COUNT; i++) {
+        if (i < (sizeof(default_presets) / sizeof(value_preset_t))) {
+            stored.presets[i] = default_presets[i];
+        } else {
+            stored.presets[i] = base_preset;
+        }
+    }
+
+    ESP_ERROR_CHECK(nvs_open("storage", NVS_READWRITE, &flash_handle));
+    size_t len = sizeof(stored_values_t);
+    reset_alignment(&stored.alignment);
+    esp_err_t err = nvs_get_blob(flash_handle, "stored_values", &stored, &len);
+    if (err != ESP_OK ) {
+        ESP_LOGE(TAG, "Failed to read stores from NVS, going with defaults.");
+        reset_alignment(&stored.alignment);
+    }
+
+    // Alignment is stored in sensor pixels, so it is only valid for the camera it was saved with.
+    // If the firmware was built for a different camera (e.g. a 256 unit upgraded to a 640),
+    // re-centre the alignment and keep the image presets.
+    uint16_t stored_cam_width = 0;
+    if (nvs_get_u16(flash_handle, NVS_KEY_CAM_WIDTH, &stored_cam_width) != ESP_OK) {
+        stored_cam_width = 256; // Settings saved before this key existed came from a 256 unit.
+    }
+    if (stored_cam_width != cam.variant.sensor_width) {
+        ESP_LOGW(TAG, "Camera changed (stored width %u, now %u), resetting alignment.", stored_cam_width, cam.variant.sensor_width);
+        reset_alignment(&stored.alignment);
+        nvs_set_blob(flash_handle, "stored_values", &stored, sizeof(stored_values_t));
+    }
+    nvs_set_u16(flash_handle, NVS_KEY_CAM_WIDTH, cam.variant.sensor_width);
+    nvs_commit(flash_handle);
+
     bool wifi_en = (gpio_get_level(MULTI_BTN) == 0) || (stored.first_boot);
-    ESP_LOGI(TAG, "Wifi: %d", (int)wifi_en);
+    ESP_LOGI(TAG, "Wifi: %d, stored: %d", (int)wifi_en, stored.first_boot);
 
     if (wifi_en) {
         ESP_ERROR_CHECK(esp_netif_init());
@@ -496,23 +571,8 @@ void app_main(void) {
     }
 
     vTaskDelay(pdMS_TO_TICKS(5000));
-
-    for (int i=0; i<PRESET_COUNT; i++) {
-        if (i < (sizeof(default_presets) / sizeof(value_preset_t))) {
-            stored.presets[i] = default_presets[i];
-        } else {
-            stored.presets[i] = base_preset;
-        }
-    }
     
     Mini2_init(&cam);
-
-    ESP_ERROR_CHECK(nvs_open("storage", NVS_READWRITE, &flash_handle));
-    size_t len = sizeof(stored_values_t);
-    esp_err_t err = nvs_get_blob(flash_handle, "stored_values", &stored, &len);
-    if (err != ESP_OK) {
-        ESP_LOGI(TAG, "Failed to read stores from NVS, going with defaults.");
-    }
     Mini2_apply_preset(&cam, &stored.presets[stored.active_preset], &stored.alignment, false);
 
     xTaskCreate(loop_task, "loop task", 16384, NULL, 5, NULL);
@@ -527,6 +587,7 @@ void app_main(void) {
             ESP_LOGI(TAG, "Registering URI handlers");
             httpd_register_uri_handler(server, &echo);
             httpd_register_uri_handler(server, &index_uri);
+            httpd_register_uri_handler(server, &debug_uri);
             httpd_register_uri_handler(server, &retireve_values_route);
         }
     }

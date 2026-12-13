@@ -102,8 +102,8 @@ esp_err_t Mini2_set_scene_mode(Mini2_t* cam, enum SceneMode scene_mode) {
     return Mini2_write_command(cam, cmd, sizeof(cmd));
 }
 
-esp_err_t Mini2_set_flip_mode(Mini2_t* cam, enum SceneMode FlipMode) {
-    uint8_t cmd[] = {0x10, 0x10, 0x43, 0x00, FlipMode};
+esp_err_t Mini2_set_flip_mode(Mini2_t* cam, enum FlipMode flip_mode) {
+    uint8_t cmd[] = {0x10, 0x10, 0x43, 0x00, flip_mode};
     return Mini2_write_command(cam, cmd, sizeof(cmd));
 }
 
@@ -226,6 +226,7 @@ esp_err_t Mini2_set_detector_fps(Mini2_t* cam, enum DetectorRefreshRate fps) {
         ESP_LOGE(Mini2_TAG, "Selected variant doesn't support this detector fps.");
         return ESP_FAIL;
     }
+    ESP_LOGI(Mini2_TAG, "Setting FPS to %d", (int)fps);
     uint8_t cmd[] = {0x10, 0x10, 0x44, 0x00, fps};
     return Mini2_write_command(cam, cmd, sizeof(cmd));
 }
@@ -263,18 +264,17 @@ esp_err_t Mini2_Background_Correction(Mini2_t* cam) {
 void Mini2_apply_preset(Mini2_t* cam, value_preset_t* preset, alignment_preset_t* alignment, bool seem_less) {
     esp_err_t err;
     
+    /*
     if (!seem_less) {
         enum AnalogVideoFormat format;
         err = Mini2_get_analog_video_format(cam, &format);
         if (err == ESP_OK && format == alignment->av_format) {
             ESP_LOGI(Mini2_TAG, "Format already matches, no need to send again.");
         } else {
-            ESP_LOGE(Mini2_TAG, "Failed to read av format, or found missmatch");
-            Mini2_set_digital_video_format(cam, true, UsbProgressive, Hz50);
-            Mini2_set_analog_video_format(cam, alignment->av_format);
-            Mini2_save_video(cam);
+            Mini2_set_analog_video_format(cam, PAL);
         }
     }
+    */
 
     Mini2_set_scene_mode(cam, preset->scene_mode);
     // Mini2_set_brightness(cam, preset->brightness); // Brightness is handeld seperatly for BCOTI
@@ -285,16 +285,17 @@ void Mini2_apply_preset(Mini2_t* cam, value_preset_t* preset, alignment_preset_t
     Mini2_set_auto_shutter(cam, true);
     Mini2_set_color_pallet(cam, WHOT);
 
-    if (!seem_less) {
-        Mini2_set_detector_fps(cam, alignment->fps);
+    Mini2_set_flip_mode(cam, alignment->flip_mode);
+    if (alignment->flip_mode == No_Flip) {
+        Mini2_set_centre_zoom(cam, 10);
     }
+
+    vTaskDelay(pdMS_TO_TICKS(250));
 
     for (int i=0; i<3; i++) { // Newer Cam modules seem to have an issue with getting the command, but not applying it, resending insures that is does.
         if (alignment->flip_mode == No_Flip) {
-            Mini2_set_flip_mode(cam, No_Flip);
             Mini2_set_point_zoom(cam, alignment->zoom_x, alignment->zoom_y, alignment->zoom);
         } else {
-            Mini2_set_centre_zoom(cam, 10);
             Mini2_set_flip_mode(cam, alignment->flip_mode);
         }
         vTaskDelay(pdMS_TO_TICKS(50));
