@@ -1,0 +1,20 @@
+menu "BCOTI"
+
+    choice BCOTI_CAMERA
+        prompt "Thermal camera module"
+        default BCOTI_CAMERA_MINI2_256
+        help
+            Select the Mini2 core fitted to the unit. This sets the sensor
+            resolution used for digital alignment and the supported detector
+            frame rates. The optics (lens and periscope) must match the core
+            for a 1x overlay.
+
+        config BCOTI_CAMERA_MINI2_256
+            bool "Mini2 256x192 (stock BCOTI, 9.1 mm lens)"
+        config BCOTI_CAMERA_MINI2_384
+            bool "Mini2 384x288"
+        config BCOTI_CAMERA_MINI2_640
+            bool "Mini2 640x512 (13.5 mm lens + 15 mm eyepiece periscope)"
+    endchoice
+
+endmenu

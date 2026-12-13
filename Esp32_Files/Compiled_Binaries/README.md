@@ -24,3 +24,9 @@ Use the following command to flash `esptool.py` (included in esp-idf, and arduin
 4. Click "ERASE", and wait for flash content to be erased
 
 5. Then click "PROGRAM"
+
+## Mini2 640 build
+
+`Mini2_640/` holds the same three files built for a Mini2 640x512 core (`CONFIG_BCOTI_CAMERA_MINI2_640`). Flash them with the same offsets as above. It is meant for the 640 + 13.5 mm lens + 15 mm eyepiece periscope; Digital Align runs at 1.1x like the stock build.
+
+On first boot after switching camera, the firmware notices the different sensor size, re-centres the X/Y alignment and keeps your image presets. Re-do the X/Y alignment in the web UI afterwards.

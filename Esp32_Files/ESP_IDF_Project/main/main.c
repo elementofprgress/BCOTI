@@ -21,6 +21,8 @@
 #define SSID "BCOTI"
 #define PASSWORD "wifipass1234"
 #define PRESET_COUNT 5
+#define DEFAULT_ZOOM 11
+#define NVS_KEY_CAM_WIDTH "cam_width"
 
 #define UART_TX GPIO_NUM_1
 #define UART_RX GPIO_NUM_2
@@ -44,7 +46,13 @@ Mini2_t cam = {
     .uart_port = UART_NUM_1, // C3 only has num0 and num1, and num0 is used for debug / USB_CDC
     .uart_tx = UART_TX,
     .uart_rx = UART_RX,
+#if CONFIG_BCOTI_CAMERA_MINI2_640
+    .variant = Mini2_640,
+#elif CONFIG_BCOTI_CAMERA_MINI2_384
+    .variant = Mini2_384,
+#else
     .variant = Mini2_256,
+#endif
 };
 
 typedef struct stored_values_t{
@@ -105,16 +113,24 @@ value_preset_t base_preset = {
 stored_values_t stored = {
     .active_preset = 0,
     .alignment = {
-        .zoom = 11,
-        .zoom_x = 128,
-        .zoom_y = 96,
+        .zoom = DEFAULT_ZOOM,
+        .zoom_x = 0, // Set to the sensor centre at boot, see reset_alignment()
+        .zoom_y = 0,
         .av_format = PAL,
         .flip_mode = No_Flip,
-        .fps = Hz50,
+        .fps = Hz50, // Set to the variant's high fps at boot, see reset_alignment()
         .refresh_flip_mode = false,
     },
     .first_boot = true
 };
+
+// Puts the alignment back to the centred defaults for the fitted camera variant.
+static void reset_alignment(alignment_preset_t* alignment) {
+    alignment->zoom = DEFAULT_ZOOM;
+    alignment->zoom_x = cam.variant.sensor_width / 2;
+    alignment->zoom_y = cam.variant.sensor_height / 2;
+    alignment->fps = cam.variant.high_fps;
+}
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     if (event_id == WIFI_EVENT_AP_STACONNECTED) {
@@ -500,11 +516,27 @@ void app_main(void) {
 
     ESP_ERROR_CHECK(nvs_open("storage", NVS_READWRITE, &flash_handle));
     size_t len = sizeof(stored_values_t);
+    reset_alignment(&stored.alignment);
     esp_err_t err = nvs_get_blob(flash_handle, "stored_values", &stored, &len);
     if (err != ESP_OK ) {
         ESP_LOGE(TAG, "Failed to read stores from NVS, going with defaults.");
-        stored.alignment.fps = cam.variant.high_fps;
+        reset_alignment(&stored.alignment);
     }
+
+    // Alignment is stored in sensor pixels, so it is only valid for the camera it was saved with.
+    // If the firmware was built for a different camera (e.g. a 256 unit upgraded to a 640),
+    // re-centre the alignment and keep the image presets.
+    uint16_t stored_cam_width = 0;
+    if (nvs_get_u16(flash_handle, NVS_KEY_CAM_WIDTH, &stored_cam_width) != ESP_OK) {
+        stored_cam_width = 256; // Settings saved before this key existed came from a 256 unit.
+    }
+    if (stored_cam_width != cam.variant.sensor_width) {
+        ESP_LOGW(TAG, "Camera changed (stored width %u, now %u), resetting alignment.", stored_cam_width, cam.variant.sensor_width);
+        reset_alignment(&stored.alignment);
+        nvs_set_blob(flash_handle, "stored_values", &stored, sizeof(stored_values_t));
+    }
+    nvs_set_u16(flash_handle, NVS_KEY_CAM_WIDTH, cam.variant.sensor_width);
+    nvs_commit(flash_handle);
 
     bool wifi_en = (gpio_get_level(MULTI_BTN) == 0) || (stored.first_boot);
     ESP_LOGI(TAG, "Wifi: %d, stored: %d", (int)wifi_en, stored.first_boot);

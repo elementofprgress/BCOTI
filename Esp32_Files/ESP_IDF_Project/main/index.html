@@ -321,6 +321,11 @@
       })
       .then(data => {
         console.log("Syncing data:", data);
+        // Apply the sensor size first, so the X/Y sliders get the right range
+        // before their values are set (otherwise e.g. 320 is clamped to 255).
+        if ("sensor_width" in data) sensor_width = data["sensor_width"];
+        if ("sensor_height" in data) sensor_height = data["sensor_height"];
+        updateZoomLimits();
         for (const key in data) {
           if (key === "sensor_width") {
             sensor_width = data[key];
